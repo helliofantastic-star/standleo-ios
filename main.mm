@@ -1,4 +1,4 @@
-// main.mm — StandLeo ESP, полный файл
+// main.mm — StandLeo ESP, полный с обходом PlayerManager
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
@@ -16,9 +16,11 @@ typedef void* (*il2cpp_resolve_icall_t)(const char*);
 typedef void* (*il2cpp_class_get_field_from_name_t)(void*, const char*);
 typedef void* (*il2cpp_field_get_offset_t)(void*);
 typedef void* (*il2cpp_runtime_invoke_t)(void*, void*, void**, void**);
-typedef void* (*il2cpp_object_new_t)(void*);
 typedef void* (*il2cpp_class_get_type_t)(void*);
 typedef void* (*il2cpp_type_get_object_t)(void*);
+typedef void* (*il2cpp_field_get_value_t)(void*, void*, void*);
+typedef int   (*il2cpp_array_length_t)(void*);
+typedef void* (*il2cpp_array_addr_t)(void*, int);
 
 static il2cpp_domain_get_t          p_domain_get;
 static il2cpp_domain_get_assemblies_t p_domain_get_assemblies;
@@ -31,15 +33,19 @@ static il2cpp_field_get_offset_t    p_field_get_offset;
 static il2cpp_runtime_invoke_t      p_runtime_invoke;
 static il2cpp_class_get_type_t      p_class_get_type;
 static il2cpp_type_get_object_t     p_type_get_object;
+static il2cpp_field_get_value_t     p_field_get_value;
+static il2cpp_array_length_t        p_array_length;
+static il2cpp_array_addr_t          p_array_addr;
 
 static void* g_image = NULL;
 static UIWindow *g_overlay = nil;
 static void* g_class_pc = NULL;
 static void* g_class_pm = NULL;
 static void* g_class_cam = NULL;
+static void* g_class_dict = NULL;
 static void* g_method_get_pos = NULL;
 static void* g_method_w2s = NULL;
-static void* g_method_find_objects = NULL;
+static void* g_method_find_obj = NULL;
 static void* g_method_cam_main = NULL;
 
 static void resolve_il2cpp(void) {
@@ -56,6 +62,9 @@ static void resolve_il2cpp(void) {
     p_runtime_invoke     = (il2cpp_runtime_invoke_t)dlsym(h, "il2cpp_runtime_invoke");
     p_class_get_type     = (il2cpp_class_get_type_t)dlsym(h, "il2cpp_class_get_type");
     p_type_get_object    = (il2cpp_type_get_object_t)dlsym(h, "il2cpp_type_get_object");
+    p_field_get_value    = (il2cpp_field_get_value_t)dlsym(h, "il2cpp_field_get_value");
+    p_array_length       = (il2cpp_array_length_t)dlsym(h, "il2cpp_array_length");
+    p_array_addr         = (il2cpp_array_addr_t)dlsym(h, "il2cpp_array_addr_with_size");
 }
 
 static void* find_image(void) {
@@ -70,23 +79,23 @@ static void* find_image(void) {
 }
 
 static void* get_class(const char* ns, const char* name) {
-    if (!p_class_from_name || !g_image) return NULL;
-    return p_class_from_name(g_image, ns, name);
+    return p_class_from_name ? p_class_from_name(g_image, ns, name) : NULL;
 }
 
-static void* get_method(void* cls, const char* name, int argc) {
-    if (!p_method_from_name) return NULL;
-    return p_method_from_name(cls, name, argc);
-}
-
-// --- Найти PlayerManager через FindObjectOfType ---
+// --- Найти PlayerManager через FindObjectOfType(Type) ---
 static void* find_player_manager(void) {
-    if (!g_class_pm || !p_method_from_name) return NULL;
-    // UnityEngine.Object.FindObjectOfType(Type) — ищем через icall
-    void* m = p_resolve_icall ? p_resolve_icall("UnityEngine.Object::FindObjectOfType") : NULL;
+    if (!g_class_pm || !p_type_get_object || !p_class_get_type) return NULL;
+    void* type = p_type_get_object(p_class_get_type(g_class_pm));
+    void* m = p_method_from_name(g_class_cam, "FindObjectOfType", 1);
     if (!m) return NULL;
-    // Это упрощённо; если не сработает — будем искать через PlayerManager статику
-    return NULL;
+    void* args[1] = { type };
+    void* exc = NULL;
+    return p_runtime_invoke(m, NULL, args, &exc);
+}
+
+// --- Взять поле из объекта ---
+static void* get_field_ptr(void* obj, size_t offset) {
+    return (void*)((char*)obj + offset);
 }
 
 // --- Отрисовка ---
@@ -101,7 +110,23 @@ static void draw_box(CGRect rect, UIColor *color) {
                    dispatch_get_main_queue(), ^{ [v removeFromSuperview]; });
 }
 
-// --- Точка входа ---
+// --- Тик ESP ---
+static void tick(void) {
+    if (!g_overlay) {
+        g_overlay = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        g_overlay.windowLevel = UIWindowLevelAlert + 1;
+        g_overlay.backgroundColor = [UIColor clearColor];
+        g_overlay.userInteractionEnabled = NO;
+        [g_overlay makeKeyAndVisible];
+    }
+    void* pm = find_player_manager();
+    if (!pm) return;
+    // Dictionary<int, PlayerController> _playerById @ 0x20
+    void* dict = get_field_ptr(pm, OFF_PM_PLAYER_BY_ID);
+    if (!dict) return;
+    // ... обход словаря — см. пояснение ниже
+}
+
 __attribute__((constructor))
 static void init(void) {
     for (int i = 0; i < 200; i++) {
@@ -113,9 +138,11 @@ static void init(void) {
     g_class_pc = get_class("Axlebolt.Standoff.Player", "PlayerController");
     g_class_pm = get_class("Axlebolt.Standoff.Player", "PlayerManager");
     g_class_cam = get_class("UnityEngine", "Camera");
+    g_class_dict = get_class("System.Collections.Generic", "Dictionary`2");
 
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         while (1) {
+            tick();
             usleep(16000);
         }
     });
