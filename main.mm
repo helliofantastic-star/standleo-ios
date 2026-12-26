@@ -1,4 +1,4 @@
-// main.mm — StandLeo ESP, полный с обходом PlayerManager
+// main.mm — StandLeo ESP, полный файл
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
@@ -20,7 +20,6 @@ typedef void* (*il2cpp_class_get_type_t)(void*);
 typedef void* (*il2cpp_type_get_object_t)(void*);
 typedef void* (*il2cpp_field_get_value_t)(void*, void*, void*);
 typedef int   (*il2cpp_array_length_t)(void*);
-typedef void* (*il2cpp_array_addr_t)(void*, int);
 
 static il2cpp_domain_get_t          p_domain_get;
 static il2cpp_domain_get_assemblies_t p_domain_get_assemblies;
@@ -35,7 +34,6 @@ static il2cpp_class_get_type_t      p_class_get_type;
 static il2cpp_type_get_object_t     p_type_get_object;
 static il2cpp_field_get_value_t     p_field_get_value;
 static il2cpp_array_length_t        p_array_length;
-static il2cpp_array_addr_t          p_array_addr;
 
 static void* g_image = NULL;
 static UIWindow *g_overlay = nil;
@@ -43,10 +41,6 @@ static void* g_class_pc = NULL;
 static void* g_class_pm = NULL;
 static void* g_class_cam = NULL;
 static void* g_class_dict = NULL;
-static void* g_method_get_pos = NULL;
-static void* g_method_w2s = NULL;
-static void* g_method_find_obj = NULL;
-static void* g_method_cam_main = NULL;
 
 static void resolve_il2cpp(void) {
     void* h = dlopen("/usr/lib/libil2cpp.dylib", RTLD_NOW);
@@ -64,7 +58,6 @@ static void resolve_il2cpp(void) {
     p_type_get_object    = (il2cpp_type_get_object_t)dlsym(h, "il2cpp_type_get_object");
     p_field_get_value    = (il2cpp_field_get_value_t)dlsym(h, "il2cpp_field_get_value");
     p_array_length       = (il2cpp_array_length_t)dlsym(h, "il2cpp_array_length");
-    p_array_addr         = (il2cpp_array_addr_t)dlsym(h, "il2cpp_array_addr_with_size");
 }
 
 static void* find_image(void) {
@@ -82,7 +75,15 @@ static void* get_class(const char* ns, const char* name) {
     return p_class_from_name ? p_class_from_name(g_image, ns, name) : NULL;
 }
 
-// --- Найти PlayerManager через FindObjectOfType(Type) ---
+static void* get_field_value(void* obj, void* cls, const char* fieldName) {
+    if (!p_field_from_name || !p_field_get_value || !obj) return NULL;
+    void* f = p_field_from_name(cls, fieldName);
+    if (!f) return NULL;
+    void* val = NULL;
+    p_field_get_value(obj, f, &val);
+    return val;
+}
+
 static void* find_player_manager(void) {
     if (!g_class_pm || !p_type_get_object || !p_class_get_type) return NULL;
     void* type = p_type_get_object(p_class_get_type(g_class_pm));
@@ -93,12 +94,6 @@ static void* find_player_manager(void) {
     return p_runtime_invoke(m, NULL, args, &exc);
 }
 
-// --- Взять поле из объекта ---
-static void* get_field_ptr(void* obj, size_t offset) {
-    return (void*)((char*)obj + offset);
-}
-
-// --- Отрисовка ---
 static void draw_box(CGRect rect, UIColor *color) {
     UIView *v = [[UIView alloc] initWithFrame:rect];
     v.backgroundColor = [UIColor clearColor];
@@ -110,7 +105,6 @@ static void draw_box(CGRect rect, UIColor *color) {
                    dispatch_get_main_queue(), ^{ [v removeFromSuperview]; });
 }
 
-// --- Тик ESP ---
 static void tick(void) {
     if (!g_overlay) {
         g_overlay = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
@@ -121,10 +115,28 @@ static void tick(void) {
     }
     void* pm = find_player_manager();
     if (!pm) return;
-    // Dictionary<int, PlayerController> _playerById @ 0x20
-    void* dict = get_field_ptr(pm, OFF_PM_PLAYER_BY_ID);
+    void* dict = (void*)((char*)pm + OFF_PM_PLAYER_BY_ID);
     if (!dict) return;
-    // ... обход словаря — см. пояснение ниже
+
+    void* entries = get_field_value(dict, g_class_dict, "_entries");
+    void* countObj = get_field_value(dict, g_class_dict, "_count");
+    if (!entries || !countObj) return;
+    int count = *(int*)countObj;
+    if (count <= 0 || count > 256) return;
+
+    char* data = (char*)entries + 0x20;
+    for (int i = 0; i < count; i++) {
+        char* entry = data + i * 0x18;
+        void* pc = *(void**)(entry + 0x10);
+        if (!pc) continue;
+        bool isMine = *(bool*)((char*)pc + 0x48);
+        if (isMine) continue;
+        void* biped = *(void**)((char*)pc + 0x30);
+        if (!biped) continue;
+        void* headTransform = *(void**)((char*)biped + 0x18);
+        if (!headTransform) continue;
+        // TODO: get_position + worldToScreen + draw_box
+    }
 }
 
 __attribute__((constructor))
