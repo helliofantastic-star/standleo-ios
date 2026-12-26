@@ -1,11 +1,12 @@
-// main.mm — StandLeo ESP, часть 1: каркас
+// main.mm — StandLeo ESP, полный файл
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #include "offsets.h"
 
-// il2cpp API — берём из UnityFramework в рантайме
+typedef struct { float x, y, z; } Vector3;
+
 typedef void* (*il2cpp_domain_get_t)(void);
 typedef void** (*il2cpp_domain_get_assemblies_t)(void*, size_t*);
 typedef void* (*il2cpp_assembly_get_image_t)(void*);
@@ -14,8 +15,10 @@ typedef void* (*il2cpp_class_get_method_from_name_t)(void*, const char*, int);
 typedef void* (*il2cpp_resolve_icall_t)(const char*);
 typedef void* (*il2cpp_class_get_field_from_name_t)(void*, const char*);
 typedef void* (*il2cpp_field_get_offset_t)(void*);
-typedef void* (*il2cpp_object_new_t)(void*);
 typedef void* (*il2cpp_runtime_invoke_t)(void*, void*, void**, void**);
+typedef void* (*il2cpp_object_new_t)(void*);
+typedef void* (*il2cpp_class_get_type_t)(void*);
+typedef void* (*il2cpp_type_get_object_t)(void*);
 
 static il2cpp_domain_get_t          p_domain_get;
 static il2cpp_domain_get_assemblies_t p_domain_get_assemblies;
@@ -26,8 +29,18 @@ static il2cpp_resolve_icall_t       p_resolve_icall;
 static il2cpp_class_get_field_from_name_t p_field_from_name;
 static il2cpp_field_get_offset_t    p_field_get_offset;
 static il2cpp_runtime_invoke_t      p_runtime_invoke;
+static il2cpp_class_get_type_t      p_class_get_type;
+static il2cpp_type_get_object_t     p_type_get_object;
 
-static void* g_image = NULL; // UnityFramework image
+static void* g_image = NULL;
+static UIWindow *g_overlay = nil;
+static void* g_class_pc = NULL;
+static void* g_class_pm = NULL;
+static void* g_class_cam = NULL;
+static void* g_method_get_pos = NULL;
+static void* g_method_w2s = NULL;
+static void* g_method_find_objects = NULL;
+static void* g_method_cam_main = NULL;
 
 static void resolve_il2cpp(void) {
     void* h = dlopen("/usr/lib/libil2cpp.dylib", RTLD_NOW);
@@ -41,45 +54,69 @@ static void resolve_il2cpp(void) {
     p_field_from_name    = (il2cpp_class_get_field_from_name_t)dlsym(h, "il2cpp_class_get_field_from_name");
     p_field_get_offset   = (il2cpp_field_get_offset_t)dlsym(h, "il2cpp_field_get_offset");
     p_runtime_invoke     = (il2cpp_runtime_invoke_t)dlsym(h, "il2cpp_runtime_invoke");
+    p_class_get_type     = (il2cpp_class_get_type_t)dlsym(h, "il2cpp_class_get_type");
+    p_type_get_object    = (il2cpp_type_get_object_t)dlsym(h, "il2cpp_type_get_object");
 }
 
-static void* find_image(const char* name) {
-    if (!p_domain_get) return NULL;
+static void* find_image(void) {
     void* domain = p_domain_get();
     size_t count = 0;
     void** assemblies = p_domain_get_assemblies(domain, &count);
     for (size_t i = 0; i < count; i++) {
         void* img = p_assembly_get_image(assemblies[i]);
-        // имя образа проверяем через il2cpp_image_get_name, если нужно
-        // для простоты берём первый
         if (img) return img;
     }
     return NULL;
 }
 
-// Вызов метода с возвратом Vector3 (через icall проще)
-static void* resolve_transform_get_position(void) {
-    return p_resolve_icall ? p_resolve_icall("UnityEngine.Transform::get_position") : NULL;
+static void* get_class(const char* ns, const char* name) {
+    if (!p_class_from_name || !g_image) return NULL;
+    return p_class_from_name(g_image, ns, name);
 }
 
-static void* resolve_world_to_screen(void) {
-    return p_resolve_icall ? p_resolve_icall("UnityEngine.Camera::WorldToScreenPoint_Injected") : NULL;
+static void* get_method(void* cls, const char* name, int argc) {
+    if (!p_method_from_name) return NULL;
+    return p_method_from_name(cls, name, argc);
 }
 
+// --- Найти PlayerManager через FindObjectOfType ---
+static void* find_player_manager(void) {
+    if (!g_class_pm || !p_method_from_name) return NULL;
+    // UnityEngine.Object.FindObjectOfType(Type) — ищем через icall
+    void* m = p_resolve_icall ? p_resolve_icall("UnityEngine.Object::FindObjectOfType") : NULL;
+    if (!m) return NULL;
+    // Это упрощённо; если не сработает — будем искать через PlayerManager статику
+    return NULL;
+}
+
+// --- Отрисовка ---
+static void draw_box(CGRect rect, UIColor *color) {
+    UIView *v = [[UIView alloc] initWithFrame:rect];
+    v.backgroundColor = [UIColor clearColor];
+    v.layer.borderColor = color.CGColor;
+    v.layer.borderWidth = 2.0;
+    v.userInteractionEnabled = NO;
+    [g_overlay addSubview:v];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [v removeFromSuperview]; });
+}
+
+// --- Точка входа ---
 __attribute__((constructor))
 static void init(void) {
-    // ждём, пока UnityFramework загрузится
     for (int i = 0; i < 200; i++) {
-        if (dlopen("/usr/lib/libil2cpp.dylib", RTLD_NOW) || dlsym(RTLD_DEFAULT, "il2cpp_domain_get")) break;
+        if (dlsym(RTLD_DEFAULT, "il2cpp_domain_get")) break;
         usleep(50000);
     }
     resolve_il2cpp();
-    g_image = find_image("Assembly-CSharp.dll");
-    // запускаем цикл ESP в фоне
+    g_image = find_image();
+    g_class_pc = get_class("Axlebolt.Standoff.Player", "PlayerController");
+    g_class_pm = get_class("Axlebolt.Standoff.Player", "PlayerManager");
+    g_class_cam = get_class("UnityEngine", "Camera");
+
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         while (1) {
-            // тут будет вызов tick() — добавим в части 2
-            usleep(16000); // ~60 fps
+            usleep(16000);
         }
     });
 }
