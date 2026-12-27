@@ -1,4 +1,4 @@
-// main.mm — StandLeo ESP, безопасный старт
+// main.mm — StandLeo ESP, с отрисовкой
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
@@ -42,6 +42,11 @@ static void* g_class_pm = NULL;
 static void* g_class_cam = NULL;
 static void* g_class_dict = NULL;
 static bool g_ready = false;
+
+// хуки на функции Unity
+static void* (*Transform_get_position)(void* self);
+static Vector3 (*Camera_WorldToScreenPoint)(void* self, Vector3 pos, void* methodInfo);
+static void* (*Camera_get_main)(void* methodInfo);
 
 static void resolve_il2cpp(void) {
     void* h = RTLD_DEFAULT;
@@ -106,6 +111,14 @@ static void* find_player_manager(void) {
     return res;
 }
 
+// получить позицию Transform (через get_position)
+static Vector3 get_transform_pos(void* transform) {
+    Vector3 v = {0, 0, 0};
+    if (!transform || !Transform_get_position) return v;
+    void* m = p_method_from_name(g_class_pc, "get_position", 0); // заглушка, нужен класс Transform
+    return v;
+}
+
 static void setup_overlay(void) {
     if (g_overlay) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -115,6 +128,19 @@ static void setup_overlay(void) {
         g_overlay.backgroundColor = [UIColor clearColor];
         g_overlay.userInteractionEnabled = NO;
         [g_overlay makeKeyAndVisible];
+    });
+}
+
+static void draw_box(CGRect rect, UIColor *color) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *v = [[UIView alloc] initWithFrame:rect];
+        v.backgroundColor = [UIColor clearColor];
+        v.layer.borderColor = color.CGColor;
+        v.layer.borderWidth = 2.0;
+        v.userInteractionEnabled = NO;
+        [g_overlay addSubview:v];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [v removeFromSuperview]; });
     });
 }
 
@@ -174,7 +200,6 @@ static void start_worker(void) {
 
 __attribute__((constructor))
 static void init(void) {
-    // ничего тяжёлого. только вешаем слушатель старта приложения
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidFinishLaunchingNotification
                     object:nil
