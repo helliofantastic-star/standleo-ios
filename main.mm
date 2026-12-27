@@ -29,7 +29,6 @@ static void *g_mpos = NULL, *g_mw2s = NULL, *g_mmain = NULL;
 static UIWindow *g_win = nil;
 static bool g_ok = false;
 
-// --- Fishhook маскировка ---
 static uint32_t (*orig_cnt)(void);
 static const char* (*orig_name)(uint32_t);
 static int (*orig_sysctl)(int*, u_int, void*, size_t*, void*, size_t);
@@ -53,7 +52,6 @@ static int hook_sysctl(int* name, u_int nl, void* oldp, size_t* oldl, void* newp
     }
     return r;
 }
-
 static void hooks_install(void) {
     struct rebinding r[] = {
         {"_dyld_image_count", (void*)hook_cnt, (void**)&orig_cnt},
@@ -64,16 +62,16 @@ static void hooks_install(void) {
 }
 
 static void res_il2(void) {
-    p_dom = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
-    p_asm = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
-    p_img = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
-    p_cls = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
-    p_mth = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-    p_inv = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
-    p_ctype = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
-    p_tobj = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
-    p_fval = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
-    p_vbox = dlsym(RTLD_DEFAULT, "il2cpp_value_box");
+    p_dom   = (dom_get_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    p_asm   = (dom_asm_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    p_img   = (asm_img_t)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    p_cls   = (cls_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
+    p_mth   = (mth_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+    p_inv   = (r_inv_t)dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+    p_ctype = (cls_type_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
+    p_tobj  = (type_obj_t)dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
+    p_fval  = (fld_val_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
+    p_vbox  = (val_box_t)dlsym(RTLD_DEFAULT, "il2cpp_value_box");
 }
 
 static void* get_cls(const char* ns, const char* n) {
@@ -86,7 +84,6 @@ static void* get_fld(void* o, void* c, const char* n) {
     void* v = NULL;
     p_fval(o, f, &v); return v;
 }
-
 static void* find_pm(void) {
     if (!g_pm || !p_tobj || !p_ctype || !g_cam) return NULL;
     void* t = p_tobj(p_ctype(g_pm));
@@ -126,7 +123,6 @@ static Vector3 w2s(void* cam, Vector3 p) {
     o.x = f[0]; o.y = f[1]; o.z = f[2];
     return o;
 }
-
 static void box(CGRect r, UIColor* c) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView* v = [[UIView alloc] initWithFrame:r];
@@ -139,7 +135,6 @@ static void box(CGRect r, UIColor* c) {
                        dispatch_get_main_queue(), ^{ [v removeFromSuperview]; });
     });
 }
-
 static void tick(void) {
     if (!g_ok) return;
     if (!g_win) {
@@ -177,7 +172,6 @@ static void tick(void) {
         box(CGRectMake(sp.x - 25, sp.y - 50, 50, 100), [UIColor redColor]);
     }
 }
-
 static void worker(void) {
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         for (int i = 0; i < 600; i++) {
@@ -210,7 +204,6 @@ static void worker(void) {
         while (1) { tick(); usleep(16000); }
     });
 }
-
 __attribute__((constructor))
 static void init(void) {
     [[NSNotificationCenter defaultCenter]
