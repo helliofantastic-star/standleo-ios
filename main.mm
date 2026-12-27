@@ -1,4 +1,4 @@
-// main.mm — StandLeo ESP, с защитой от крашей
+// main.mm — StandLeo ESP, безопасный старт
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
@@ -44,8 +44,7 @@ static void* g_class_dict = NULL;
 static bool g_ready = false;
 
 static void resolve_il2cpp(void) {
-    void* h = dlopen("/usr/lib/libil2cpp.dylib", RTLD_NOW);
-    if (!h) h = RTLD_DEFAULT;
+    void* h = RTLD_DEFAULT;
     p_domain_get         = (il2cpp_domain_get_t)dlsym(h, "il2cpp_domain_get");
     p_domain_get_assemblies = (il2cpp_domain_get_assemblies_t)dlsym(h, "il2cpp_domain_get_assemblies");
     p_assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(h, "il2cpp_assembly_get_image");
@@ -95,7 +94,7 @@ static void* get_field_value(void* obj, void* cls, const char* fieldName) {
 }
 
 static void* find_player_manager(void) {
-    if (!g_class_pm || !p_type_get_object || !p_class_get_type) return NULL;
+    if (!g_class_pm || !p_type_get_object || !p_class_get_type || !g_class_cam) return NULL;
     void* type = p_type_get_object(p_class_get_type(g_class_pm));
     if (!type) return NULL;
     void* m = p_method_from_name(g_class_cam, "FindObjectOfType", 1);
@@ -126,13 +125,11 @@ static void tick(void) {
     if (!pm) return;
     void* dict = (void*)((char*)pm + OFF_PM_PLAYER_BY_ID);
     if (!dict) return;
-
     void* entries = get_field_value(dict, g_class_dict, "_entries");
     void* countObj = get_field_value(dict, g_class_dict, "_count");
     if (!entries || !countObj) return;
     int count = *(int*)countObj;
     if (count <= 0 || count > 256) return;
-
     char* data = (char*)entries + 0x20;
     for (int i = 0; i < count; i++) {
         char* entry = data + i * 0x18;
@@ -148,37 +145,44 @@ static void tick(void) {
     }
 }
 
-__attribute__((constructor))
-static void init(void) {
+static void start_worker(void) {
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        // ждём il2cpp
         for (int i = 0; i < 600; i++) {
             if (dlsym(RTLD_DEFAULT, "il2cpp_domain_get")) break;
             usleep(50000);
         }
         resolve_il2cpp();
         if (!il2cpp_ready()) return;
-
-        // ждём, пока появится image
         for (int i = 0; i < 600; i++) {
             g_image = find_image();
             if (g_image) break;
             usleep(100000);
         }
         if (!g_image) return;
-
         g_class_pc = get_class("Axlebolt.Standoff.Player", "PlayerController");
         g_class_pm = get_class("Axlebolt.Standoff.Player", "PlayerManager");
         g_class_cam = get_class("UnityEngine", "Camera");
         g_class_dict = get_class("System.Collections.Generic", "Dictionary`2");
-
-        // даём игре ещё 5 секунд на инициализацию
         sleep(5);
         g_ready = true;
-
         while (1) {
             tick();
             usleep(16000);
         }
     });
+}
+
+__attribute__((constructor))
+static void init(void) {
+    // ничего тяжёлого. только вешаем слушатель старта приложения
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidFinishLaunchingNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            start_worker();
+        });
+    }];
 }
