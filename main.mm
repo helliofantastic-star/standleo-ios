@@ -1,4 +1,4 @@
-// main.mm — StandLeo ESP, с отрисовкой
+// main.mm — StandLeo ESP, финальный
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
@@ -20,6 +20,7 @@ typedef void* (*il2cpp_class_get_type_t)(void*);
 typedef void* (*il2cpp_type_get_object_t)(void*);
 typedef void* (*il2cpp_field_get_value_t)(void*, void*, void*);
 typedef int   (*il2cpp_array_length_t)(void*);
+typedef void* (*il2cpp_value_box_t)(void*, void*);
 
 static il2cpp_domain_get_t          p_domain_get;
 static il2cpp_domain_get_assemblies_t p_domain_get_assemblies;
@@ -34,6 +35,7 @@ static il2cpp_class_get_type_t      p_class_get_type;
 static il2cpp_type_get_object_t     p_type_get_object;
 static il2cpp_field_get_value_t     p_field_get_value;
 static il2cpp_array_length_t        p_array_length;
+static il2cpp_value_box_t           p_value_box;
 
 static void* g_image = NULL;
 static UIWindow *g_overlay = nil;
@@ -41,12 +43,12 @@ static void* g_class_pc = NULL;
 static void* g_class_pm = NULL;
 static void* g_class_cam = NULL;
 static void* g_class_dict = NULL;
+static void* g_class_transform = NULL;
+static void* g_class_vector3 = NULL;
+static void* g_method_get_pos = NULL;
+static void* g_method_w2s = NULL;
+static void* g_method_cam_main = NULL;
 static bool g_ready = false;
-
-// хуки на функции Unity
-static void* (*Transform_get_position)(void* self);
-static Vector3 (*Camera_WorldToScreenPoint)(void* self, Vector3 pos, void* methodInfo);
-static void* (*Camera_get_main)(void* methodInfo);
 
 static void resolve_il2cpp(void) {
     void* h = RTLD_DEFAULT;
@@ -63,6 +65,7 @@ static void resolve_il2cpp(void) {
     p_type_get_object    = (il2cpp_type_get_object_t)dlsym(h, "il2cpp_type_get_object");
     p_field_get_value    = (il2cpp_field_get_value_t)dlsym(h, "il2cpp_field_get_value");
     p_array_length       = (il2cpp_array_length_t)dlsym(h, "il2cpp_array_length");
+    p_value_box          = (il2cpp_value_box_t)dlsym(h, "il2cpp_value_box");
 }
 
 static bool il2cpp_ready(void) {
@@ -111,12 +114,41 @@ static void* find_player_manager(void) {
     return res;
 }
 
-// получить позицию Transform (через get_position)
+// --- Получить позицию Transform ---
 static Vector3 get_transform_pos(void* transform) {
     Vector3 v = {0, 0, 0};
-    if (!transform || !Transform_get_position) return v;
-    void* m = p_method_from_name(g_class_pc, "get_position", 0); // заглушка, нужен класс Transform
+    if (!transform || !g_method_get_pos || !p_runtime_invoke) return v;
+    void* exc = NULL;
+    void* boxed = p_runtime_invoke(g_method_get_pos, transform, NULL, &exc);
+    if (exc || !boxed) return v;
+    // boxed Vector3: заголовок Il2CppObject + 3 float
+    float* f = (float*)((char*)boxed + 0x10);
+    v.x = f[0]; v.y = f[1]; v.z = f[2];
     return v;
+}
+
+// --- WorldToScreenPoint ---
+static Vector3 world_to_screen(void* camera, Vector3 worldPos) {
+    Vector3 out = {0, 0, 0};
+    if (!camera || !g_method_w2s || !p_runtime_invoke || !p_value_box || !g_class_vector3) return out;
+    void* boxedIn = p_value_box(g_class_vector3, &worldPos);
+    if (!boxedIn) return out;
+    void* args[1] = { boxedIn };
+    void* exc = NULL;
+    void* boxedOut = p_runtime_invoke(g_method_w2s, camera, args, &exc);
+    if (exc || !boxedOut) return out;
+    float* f = (float*)((char*)boxedOut + 0x10);
+    out.x = f[0]; out.y = f[1]; out.z = f[2];
+    return out;
+}
+
+// --- Главная камера ---
+static void* get_main_camera(void) {
+    if (!g_method_cam_main || !p_runtime_invoke) return NULL;
+    void* exc = NULL;
+    void* cam = p_runtime_invoke(g_method_cam_main, NULL, NULL, &exc);
+    if (exc) return NULL;
+    return cam;
 }
 
 static void setup_overlay(void) {
@@ -147,6 +179,8 @@ static void draw_box(CGRect rect, UIColor *color) {
 static void tick(void) {
     if (!g_ready) return;
     setup_overlay();
+    void* cam = get_main_camera();
+    if (!cam) return;
     void* pm = find_player_manager();
     if (!pm) return;
     void* dict = (void*)((char*)pm + OFF_PM_PLAYER_BY_ID);
@@ -167,7 +201,13 @@ static void tick(void) {
         if (!biped) continue;
         void* headTransform = *(void**)((char*)biped + 0x18);
         if (!headTransform) continue;
-        // TODO: get_position + worldToScreen + draw_box
+        Vector3 headWorld = get_transform_pos(headTransform);
+        if (headWorld.z == 0 && headWorld.x == 0) continue;
+        Vector3 screen = world_to_screen(cam, headWorld);
+        if (screen.z < 0) continue; // позади камеры
+        if (screen.x < 0 || screen.x > 10000 || screen.y < 0 || screen.y > 10000) continue;
+        CGRect box = CGRectMake(screen.x - 20, screen.y - 40, 40, 80);
+        draw_box(box, [UIColor redColor]);
     }
 }
 
@@ -189,6 +229,13 @@ static void start_worker(void) {
         g_class_pm = get_class("Axlebolt.Standoff.Player", "PlayerManager");
         g_class_cam = get_class("UnityEngine", "Camera");
         g_class_dict = get_class("System.Collections.Generic", "Dictionary`2");
+        g_class_transform = get_class("UnityEngine", "Transform");
+        g_class_vector3 = get_class("UnityEngine", "Vector3");
+
+        g_method_get_pos = p_method_from_name(g_class_transform, "get_position", 0);
+        g_method_w2s = p_method_from_name(g_class_cam, "WorldToScreenPoint", 1);
+        g_method_cam_main = p_method_from_name(g_class_cam, "get_main", 0);
+
         sleep(5);
         g_ready = true;
         while (1) {
